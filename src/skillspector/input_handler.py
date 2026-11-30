@@ -891,8 +891,97 @@ class InputHandler:
 
     def _get_temp_dir(self) -> Path:
         """Get or create a temporary directory for this session."""
-        if not self._temp_dir:
+        if self._temp_dir:
+            return self._temp_dir
+
+        # Preserve NVIDIA's original behavior unless trusted-root mode is enabled.
+        if not os.environ.get("SKILLSPECTOR_TRUSTED_ROOT"):
             self._temp_dir = Path(tempfile.mkdtemp(prefix="skillspector_"))
+            return self._temp_dir
+
+        configured_tmp = os.environ.get("TMPDIR")
+        if not configured_tmp:
+            raise ValueError(
+                "TMPDIR is required when SKILLSPECTOR_TRUSTED_ROOT is configured"
+            )
+
+        temp_parent = Path(
+            os.path.abspath(os.path.expanduser(configured_tmp))
+        )
+
+        # Ensure TMPDIR is inside the configured trusted root.
+        trusted = _trusted_traversal(temp_parent)
+        if trusted is None:
+            raise ValueError(
+                "Could not determine trusted traversal root for TMPDIR"
+            )
+
+        trusted_root, relative_parts = trusted
+
+        if os.mkdir not in os.supports_dir_fd:
+            raise ValueError(
+                "Secure temporary directory creation is unavailable on this platform"
+            )
+
+        directory_flags = (
+            os.O_DIRECTORY
+            | os.O_NOFOLLOW
+            | getattr(os, "O_PATH", os.O_RDONLY)
+        )
+
+        directory_fd: int | None = None
+
+        try:
+            # Open the trusted root once.
+            directory_fd = os.open(trusted_root, directory_flags)
+
+            # Walk to TMPDIR without following symlinks.
+            for part in relative_parts:
+                next_fd = os.open(
+                    part,
+                    directory_flags,
+                    dir_fd=directory_fd,
+                )
+                _close_fd_safely(directory_fd)
+                directory_fd = next_fd
+
+            # Require the temp parent to belong to the current user.
+            if hasattr(os, "geteuid"):
+                temp_stat = os.fstat(directory_fd)
+                if temp_stat.st_uid != os.geteuid():
+                    raise ValueError(
+                        "TMPDIR must be owned by the current user"
+                    )
+
+            # Create the random directory relative to the already-open TMPDIR.
+            for _ in range(128):
+                name = f"skillspector_{os.urandom(16).hex()}"
+
+                try:
+                    os.mkdir(
+                        name,
+                        mode=0o700,
+                        dir_fd=directory_fd,
+                    )
+                except FileExistsError:
+                    continue
+
+                self._temp_dir = temp_parent / name
+                break
+            else:
+                raise ValueError(
+                    "Could not allocate a unique SkillSpector temporary directory"
+                )
+
+        except OSError as exc:
+            raise ValueError(
+                "Could not safely create SkillSpector temporary directory"
+            ) from exc
+
+        finally:
+            if directory_fd is not None:
+                _close_fd_safely(directory_fd)
+
         return self._temp_dir
 
     def _remaining_seconds(self) -> float | None:

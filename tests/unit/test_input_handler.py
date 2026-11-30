@@ -987,3 +987,84 @@ def test_trusted_root_still_rejects_symlink_below_root(
 
     with pytest.raises(ValueError, match="Could not safely open"):
         _open_regular_file_no_follow(linked_dir / "SKILL.md")
+
+def test_trusted_root_temp_dir_uses_explicit_tmpdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sandbox"
+    temp_parent = root / "tmp"
+    temp_parent.mkdir(parents=True)
+
+    monkeypatch.setenv("SKILLSPECTOR_TRUSTED_ROOT", str(root))
+    monkeypatch.setenv("TMPDIR", str(temp_parent))
+
+    handler = InputHandler()
+    try:
+        created = handler._get_temp_dir()
+        assert created.parent == temp_parent
+        assert created.name.startswith("skillspector_")
+    finally:
+        handler.cleanup()
+
+
+def test_trusted_root_temp_dir_requires_tmpdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sandbox"
+    root.mkdir()
+
+    monkeypatch.setenv("SKILLSPECTOR_TRUSTED_ROOT", str(root))
+    monkeypatch.delenv("TMPDIR", raising=False)
+
+    handler = InputHandler()
+    with pytest.raises(
+        ValueError,
+        match="TMPDIR is required",
+    ):
+        handler._get_temp_dir()
+
+
+def test_trusted_root_rejects_tmpdir_outside_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sandbox"
+    root.mkdir()
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    monkeypatch.setenv("SKILLSPECTOR_TRUSTED_ROOT", str(root))
+    monkeypatch.setenv("TMPDIR", str(outside))
+
+    handler = InputHandler()
+    with pytest.raises(
+        ValueError,
+        match="outside SKILLSPECTOR_TRUSTED_ROOT",
+    ):
+        handler._get_temp_dir()
+
+
+def test_trusted_root_rejects_symlink_tmpdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sandbox"
+    root.mkdir()
+
+    real_tmp = root / "real-tmp"
+    real_tmp.mkdir()
+
+    linked_tmp = root / "tmp"
+    try:
+        linked_tmp.symlink_to(real_tmp, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not supported on this filesystem")
+
+    monkeypatch.setenv("SKILLSPECTOR_TRUSTED_ROOT", str(root))
+    monkeypatch.setenv("TMPDIR", str(linked_tmp))
+
+    handler = InputHandler()
+    with pytest.raises(
+        ValueError,
+        match="Could not safely create SkillSpector temporary directory",
+    ):
+        handler._get_temp_dir()

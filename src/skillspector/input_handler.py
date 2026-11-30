@@ -252,11 +252,19 @@ def _root_owned_root_alias(path: Path) -> Path | None:
 def _normalize_root_owned_alias(path: Path) -> Path:
     """Resolve a trusted root-level system alias while retaining child path components."""
     absolute_path = Path(os.path.abspath(path))
+
+    # When a trusted traversal root is configured, do not inspect filesystem
+    # ancestors above that trusted boundary.
+    if os.environ.get("SKILLSPECTOR_TRUSTED_ROOT"):
+        return absolute_path
+
     if absolute_path.anchor != os.path.sep or len(absolute_path.parts) < 3:
         return absolute_path
+
     root_alias = _root_owned_root_alias(Path(absolute_path.anchor, absolute_path.parts[1]))
     if root_alias is None:
         return absolute_path
+
     try:
         return root_alias.resolve(strict=True).joinpath(*absolute_path.parts[2:])
     except OSError:

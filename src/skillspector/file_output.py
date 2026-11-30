@@ -101,6 +101,10 @@ def open_output_parent(path: str | Path) -> Iterator[tuple[Path, int]]:
         parent_parts = absolute.parts[1:-1]
     else:
         directory_path, relative_parts = trusted
+        if not relative_parts:
+            raise ValueError(
+                "Refusing to use SKILLSPECTOR_TRUSTED_ROOT itself as an output path."
+            )
         parent_parts = relative_parts[:-1]
 
     directory_fd = None

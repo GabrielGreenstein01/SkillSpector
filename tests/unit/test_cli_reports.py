@@ -1356,3 +1356,14 @@ def test_batch_reports_reuse_results(tmp_path, monkeypatch, capsys):
     assert scan.call_count == 1
     assert markdown.read_text()
     assert json.loads(duplicate.read_text()) == json.loads(capsys.readouterr().out)
+
+def test_writer_rejects_trusted_root_as_output(tmp_path, monkeypatch):
+    monkeypatch.setenv("SKILLSPECTOR_TRUSTED_ROOT", str(tmp_path))
+
+    with pytest.raises(
+        ValueError,
+        match="Refusing to use SKILLSPECTOR_TRUSTED_ROOT itself as an output path",
+    ):
+        write_text_no_follow(tmp_path, "must not be written")
+
+    assert list(tmp_path.iterdir()) == []

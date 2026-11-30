@@ -937,3 +937,53 @@ def test_anonymous_git_cannot_read_enclosing_repository_config(tmp_path):
     )
     assert b"synthetic-header" not in result.stdout
     assert result.stdout.strip() == b""
+
+
+def test_trusted_root_allows_file_inside_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sandbox"
+    source = root / "candidate" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("# Skill", encoding="utf-8")
+
+    monkeypatch.setenv("SKILLSPECTOR_TRUSTED_ROOT", str(root))
+
+    with _open_regular_file_no_follow(source) as opened:
+        assert opened.read() == b"# Skill"
+
+
+def test_trusted_root_rejects_file_outside_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sandbox"
+    root.mkdir()
+
+    outside = tmp_path / "outside" / "SKILL.md"
+    outside.parent.mkdir()
+    outside.write_text("# Outside", encoding="utf-8")
+
+    monkeypatch.setenv("SKILLSPECTOR_TRUSTED_ROOT", str(root))
+
+    with pytest.raises(ValueError, match="outside SKILLSPECTOR_TRUSTED_ROOT"):
+        _open_regular_file_no_follow(outside)
+
+
+def test_trusted_root_still_rejects_symlink_below_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sandbox"
+    real_dir = root / "real"
+    real_dir.mkdir(parents=True)
+    (real_dir / "SKILL.md").write_text("# Skill", encoding="utf-8")
+
+    linked_dir = root / "linked"
+    try:
+        linked_dir.symlink_to(real_dir, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not supported on this filesystem")
+
+    monkeypatch.setenv("SKILLSPECTOR_TRUSTED_ROOT", str(root))
+
+    with pytest.raises(ValueError, match="Could not safely open"):
+        _open_regular_file_no_follow(linked_dir / "SKILL.md")

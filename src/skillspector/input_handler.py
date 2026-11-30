@@ -263,10 +263,36 @@ def _normalize_root_owned_alias(path: Path) -> Path:
         return absolute_path
 
 
+def _trusted_traversal(path: Path) -> tuple[Path, tuple[str, ...]] | None:
+    """Return the configured trusted root and path components below it."""
+    configured = os.environ.get("SKILLSPECTOR_TRUSTED_ROOT")
+    if not configured:
+        return None
+
+    trusted_root = Path(os.path.abspath(os.path.expanduser(configured)))
+    absolute_path = Path(os.path.abspath(path))
+
+    try:
+        relative_path = absolute_path.relative_to(trusted_root)
+    except ValueError:
+        raise ValueError(
+            f"Refusing to access path outside SKILLSPECTOR_TRUSTED_ROOT: {path}"
+        ) from None
+
+    return trusted_root, relative_path.parts
+
+
 def _has_symlinked_parent(path: Path) -> bool:
     """Return whether any parent of *path* is a symlink or Windows junction."""
-    current = Path(path.anchor)
-    for part in path.parts[1:-1]:
+    trusted = _trusted_traversal(path)
+    if trusted is None:
+        current = Path(path.anchor)
+        parts = path.parts[1:-1]
+    else:
+        current, relative_parts = trusted
+        parts = relative_parts[:-1]
+
+    for part in parts:
         current /= part
         try:
             if current.is_symlink() or current.is_junction():
@@ -290,6 +316,7 @@ class _FileOpenError(ValueError):
 
 def validate_local_input_path(path: Path) -> Path:
     """Normalize a local input path after rejecting symlinks and their ancestors."""
+    _trusted_traversal(path)
     if path.is_symlink() and _root_owned_root_alias(path) is None:
         raise ValueError(f"Refusing to resolve a symlinked input: {path}")
     if path.is_junction():
@@ -326,10 +353,19 @@ def _open_regular_file_from_trusted_directory(file_path: Path) -> BinaryIO:
     # such as Landlock withhold on "/". Elsewhere (e.g. macOS) this is O_RDONLY,
     # i.e. 0, leaving the flags unchanged.
     directory_flags = os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_PATH", os.O_RDONLY)
+
+    trusted = _trusted_traversal(file_path)
+    if trusted is None:
+        directory_path = Path(file_path.anchor)
+        parent_parts = file_path.parts[1:-1]
+    else:
+        directory_path, relative_parts = trusted
+        parent_parts = relative_parts[:-1]
+
     directory_fd: int | None = None
     try:
-        directory_fd = os.open(file_path.anchor, directory_flags)
-        for part in file_path.parts[1:-1]:
+        directory_fd = os.open(directory_path, directory_flags)
+        for part in parent_parts:
             next_directory_fd = os.open(part, directory_flags, dir_fd=directory_fd)
             _close_fd_safely(directory_fd)
             directory_fd = next_directory_fd

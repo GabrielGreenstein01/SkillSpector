@@ -26,7 +26,10 @@ from pathlib import Path
 from secrets import token_hex
 from stat import S_ISREG, filemode
 
-from skillspector.input_handler import _normalize_root_owned_alias
+from skillspector.input_handler import (
+    _normalize_root_owned_alias,
+    _trusted_traversal,
+)
 
 _SECURE_OUTPUT_SUPPORTED = (
     hasattr(os, "O_NOFOLLOW")
@@ -91,11 +94,20 @@ def open_output_parent(path: str | Path) -> Iterator[tuple[Path, int]]:
     require_secure_file_output()
     absolute = _normalize_root_owned_alias(Path(path))
     flags = os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_PATH", os.O_RDONLY)
+
+    trusted = _trusted_traversal(absolute)
+    if trusted is None:
+        directory_path = Path(absolute.anchor)
+        parent_parts = absolute.parts[1:-1]
+    else:
+        directory_path, relative_parts = trusted
+        parent_parts = relative_parts[:-1]
+
     directory_fd = None
     try:
         try:
-            directory_fd = os.open(absolute.anchor, flags)
-            for part in absolute.parts[1:-1]:
+            directory_fd = os.open(directory_path, flags)
+            for part in parent_parts:
                 next_fd = os.open(part, flags, dir_fd=directory_fd)
                 os.close(directory_fd)
                 directory_fd = next_fd
@@ -113,7 +125,6 @@ def open_output_parent(path: str | Path) -> Iterator[tuple[Path, int]]:
     finally:
         if directory_fd is not None:
             os.close(directory_fd)
-
 
 def write_text_no_follow(path: str | Path, text: str) -> None:
     """Atomically replace a regular output through an anchored parent descriptor.
